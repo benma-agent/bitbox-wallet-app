@@ -46,6 +46,8 @@ runs:
         arch: ${{ steps.pins.outputs.arch }}
         modules: ${{ steps.pins.outputs.modules }}
     - name: Provision remaining pinned tools on the hosted runner
+      # The self-hosted runner gets these tools from its bootstrap (infra-aws-builder).
+      if: runner.environment == 'github-hosted'
       shell: powershell
       run: ./.github/scripts/windows-ci-toolchain.ps1
     - name: Test Windows build checks

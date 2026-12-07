@@ -1,7 +1,7 @@
 # See reference docs at
 # https://help.github.com/en/actions/reference/workflow-syntax-for-github-actions
 name: ci
-on: [push, pull_request]
+on: [push, pull_request, workflow_dispatch]
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
@@ -289,8 +289,46 @@ jobs:
       - name: Test iOS app
         run: |
           (cd $GOPATH/$GO_SRC_DIR; make iostest)
+
+  # Merges, tags and manual runs on master build on the self-hosted AWS Windows runner;
+  # everything else (branches, PRs, forks) stays on the hosted runner.
+  start-windows-runner:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    outputs:
+      self_hosted: ${{ steps.decide.outputs.self_hosted }}
+    steps:
+      - name: Decide runner
+        id: decide
+        run: echo "self_hosted=${{ (github.event_name == 'push' && (github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/tags/'))) || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/master') }}" >> "$GITHUB_OUTPUT"
+      - name: Configure AWS credentials
+        if: steps.decide.outputs.self_hosted == 'true'
+        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
+        with:
+          role-to-assume: ${{ vars.AWS_START_ROLE_ARN }}
+          aws-region: eu-central-1
+      - name: Start the Windows runner VM
+        if: steps.decide.outputs.self_hosted == 'true'
+        env:
+          INSTANCE_ID: ${{ vars.WINDOWS_RUNNER_INSTANCE_ID }}
+        run: |
+          state=$(aws ec2 describe-instances --instance-ids "$INSTANCE_ID" \
+            --query 'Reservations[0].Instances[0].State.Name' --output text)
+          echo "VM state: $state"
+          # The VM may be shutting down after an idle period; start it once it has stopped.
+          if [ "$state" = "stopping" ]; then
+            aws ec2 wait instance-stopped --instance-ids "$INSTANCE_ID"
+            state=stopped
+          fi
+          if [ "$state" != "running" ] && [ "$state" != "pending" ]; then
+            aws ec2 start-instances --instance-ids "$INSTANCE_ID" >/dev/null
+          fi
+
   windows:
-    runs-on: windows-2022
+    needs: start-windows-runner
+    runs-on: ${{ needs.start-windows-runner.outputs.self_hosted == 'true' && fromJSON('["self-hosted","windows","bitbox-windows-build"]') || 'windows-2022' }}
     outputs:
       artifact-url: ${{ steps.build.outputs.artifact-url }}
     steps:
